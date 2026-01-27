@@ -1,21 +1,54 @@
-const express = require('express');
-const mongoose = require('mongoose');
-const cors = require('cors');
-require('dotenv').config();
+require("dotenv").config();
+const express = require("express");
+const cors = require("cors");
+const mongoose = require("mongoose");
+const authRoutes = require("./routes/auth");
 
 const app = express();
-app.use(cors());
+const PORT = process.env.PORT || 5000; // Moved to top
+
+// Middleware
+app.use(
+  cors({
+    origin: process.env.CORS_ORIGIN || "http://localhost:5173",
+  })
+);
 app.use(express.json());
 
-app.get('/', (req, res) => {
-    res.send("e-Loo Backend API is Running...");
-});
+// Routes
+app.use("/api/auth", authRoutes); // Moved routes before DB connection (Standard practice)
 
-// MongoDB Connection (Replace with your URI)
-const PORT = process.env.PORT || 5000;
-mongoose.connect('mongodb://localhost:27017/e-loo-system')
-    .then(() => {
-        console.log("MongoDB Connected Successfully");
-        app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
-    })
-    .catch(err => console.log("Database Connection Error: ", err));
+// Database Connection & Server Start
+mongoose
+  .connect(
+    process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/e-loo-system",
+    {
+      maxPoolSize: 10,
+      serverSelectionTimeoutMS: 5000,
+      socketTimeoutMS: 45000,
+    }
+  )
+  .then(() => {
+    console.log("✅ MongoDB connected successfully");
+
+    // Only start server once DB is ready
+    app.listen(PORT, () => {
+      console.log(`🚀 Server running on port ${PORT}`);
+    });
+  })
+  .catch((err) => {
+    console.error("\n\n---------------------------------------");
+    console.error("❌ MONGODB NOT CONNECTED");
+    console.error("---------------------------------------");
+    console.error("Reason:", err.message);
+    console.error("---------------------------------------\n\n");
+  });
+
+// Error handling middleware
+app.use((err, req, res, next) => {
+  console.error(err.stack);
+  res.status(err.status || 500).json({
+    message: err.message || "Server error",
+    error: process.env.NODE_ENV === "development" ? err : {},
+  });
+});

@@ -19,10 +19,9 @@ app.use(
 app.use(express.json());
 
 // Routes
-app.use("/api/auth", authRoutes); // Moved routes before DB connection (Standard practice)
-app.use("/api", facilityRoutes); // Mount facilities endpoints under /api (GET /api/facilities etc.)
+app.use("/api/auth", authRoutes);
+app.use("/api", facilityRoutes);
 
-// Database Connection & Server Start
 mongoose
   .connect(
     process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/e-loo-system",
@@ -35,7 +34,6 @@ mongoose
   .then(() => {
     console.log("✅ MongoDB connected successfully");
 
-    // Only start server once DB is ready
     app.listen(PORT, () => {
       console.log(`🚀 Server running on port ${PORT}`);
     });
@@ -48,7 +46,6 @@ mongoose
     console.error("---------------------------------------\n\n");
   });
 
-// Error handling middleware
 app.use((err, req, res, next) => {
   console.error(err.stack);
   res.status(err.status || 500).json({

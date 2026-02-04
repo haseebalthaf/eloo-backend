@@ -26,12 +26,6 @@ const FacilitySchema = new mongoose.Schema(
   { timestamps: true },
 );
 
-// OLD (Causing Error)
-// FacilitySchema.pre('save', function (next) {
-//   this.totalStalls = this.stalls.length;
-//   next();
-// });
-
 FacilitySchema.pre("save", function () {
   if (this.stalls) {
     this.totalStalls = this.stalls.length;

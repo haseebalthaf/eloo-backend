@@ -3,6 +3,7 @@ const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
 const authRoutes = require("./routes/auth");
+const facilityRoutes = require("./routes/facilities");
 
 const app = express();
 const PORT = process.env.PORT || 5000; // Moved to top
@@ -11,12 +12,15 @@ const PORT = process.env.PORT || 5000; // Moved to top
 app.use(
   cors({
     origin: process.env.CORS_ORIGIN || "http://localhost:5173",
+    methods: ['GET','POST','PUT','DELETE','OPTIONS'],
+    allowedHeaders: ['Content-Type','Authorization'],
   })
 );
 app.use(express.json());
 
 // Routes
 app.use("/api/auth", authRoutes); // Moved routes before DB connection (Standard practice)
+app.use("/api", facilityRoutes); // Mount facilities endpoints under /api (GET /api/facilities etc.)
 
 // Database Connection & Server Start
 mongoose

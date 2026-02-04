@@ -27,7 +27,7 @@ const userSchema = new mongoose.Schema({
   },
   role: {
     type: String,
-    enum: ["management", "cleaning-staff", "user"],
+    enum: ["admin", "cleaning-staff", "user"],
     default: "user",
   },
   createdAt: {
@@ -39,9 +39,10 @@ const userSchema = new mongoose.Schema({
 });
 
 // Hash password before saving
-userSchema.pre("save", async function (next) {
+userSchema.pre("save", async function () {
+  // If password is not modified, just return early.
   if (!this.isModified("password")) {
-    next();
+    return;
   }
 
   const salt = await bcrypt.genSalt(10);

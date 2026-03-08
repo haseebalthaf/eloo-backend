@@ -5,6 +5,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "migrate:staff-role": "node seeds/migrateStaffRole.js",
+    "migrate:job-status": "node seeds/migrateJobStatuses.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

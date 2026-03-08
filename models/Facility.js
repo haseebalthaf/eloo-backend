@@ -2,10 +2,20 @@ const mongoose = require("mongoose");
 
 const StallSchema = new mongoose.Schema({
   stallId: { type: String, required: true },
+  sensorId: { type: String, default: null, trim: true },
   occupancy: { type: Boolean, default: false },
   hygiene: { type: Number, min: 0, max: 100, default: 100 },
   lastCleaned: { type: Date, default: Date.now },
   gender: { type: String, enum: ['male', 'female', 'disabled'], default: 'male' },
+  status: {
+    type: String,
+    enum: ["Vacant", "Occupied", "Emergency"],
+    default: "Vacant",
+  },
+  lastBehavior: { type: String, default: "None" },
+  lastSensorUpdate: { type: Date, default: null },
+  lastAirValue: { type: Number, default: null },
+  lastDistanceCm: { type: Number, default: null },
 });
 
 const FacilitySchema = new mongoose.Schema(

@@ -33,6 +33,33 @@ const parseOptionalNumber = (value) => {
   return Number.isFinite(number) ? number : null;
 };
 
+const STALL_GENDERS = ["male", "female"];
+
+const parseOptionalFlag = (value) => {
+  const parsedValue = parseOptionalBoolean(value);
+  return parsedValue === null ? undefined : parsedValue;
+};
+
+const normalizeStallGender = (value) => {
+  const normalizedValue = String(value || "").trim().toLowerCase();
+  return STALL_GENDERS.includes(normalizedValue) ? normalizedValue : null;
+};
+
+const buildFacilitySignage = (facility, overrides = {}) => {
+  const stalls = Array.isArray(facility.stalls) ? facility.stalls : [];
+
+  return {
+    male: stalls.some((stall) => stall.gender === "male"),
+    female: stalls.some((stall) => stall.gender === "female"),
+    disabledFriendly: Boolean(
+      overrides.disabledFriendly ?? facility.signage?.disabledFriendly ?? false,
+    ),
+    femaleSanitation: Boolean(
+      overrides.femaleSanitation ?? facility.signage?.femaleSanitation ?? false,
+    ),
+  };
+};
+
 const getResolvedStallNumber = (stallIdValue) => {
   const numeric = extractNumericPart(stallIdValue);
   return numeric ? Number(numeric) : null;
@@ -40,6 +67,7 @@ const getResolvedStallNumber = (stallIdValue) => {
 
 const buildStallResponse = (stall) => ({
   stallId: stall.stallId,
+  stallObjectId: stall._id,
   stallNumber: getResolvedStallNumber(stall.stallId),
   sensorId: stall.sensorId || null,
   gender: stall.gender,
@@ -47,11 +75,44 @@ const buildStallResponse = (stall) => ({
   status: stall.status,
   hygiene: stall.hygiene,
   lastBehavior: stall.lastBehavior,
+  predictedCleanTime: stall.predictedCleanTime || null,
   lastAirValue: stall.lastAirValue,
   lastDistanceCm: stall.lastDistanceCm,
   lastSensorUpdate: stall.lastSensorUpdate,
   lastCleaned: stall.lastCleaned,
 });
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+const calculatePredictionMinutes = (stall, behaviorOverride) => {
+  const hygiene = Number.isFinite(stall.hygiene) ? stall.hygiene : 100;
+  const behavior = String(behaviorOverride || stall.lastBehavior || "")
+    .trim()
+    .toLowerCase();
+
+  let minutes;
+  if (hygiene <= 25) minutes = 15;
+  else if (hygiene <= 40) minutes = 30;
+  else if (hygiene <= 60) minutes = 60;
+  else if (hygiene <= 80) minutes = 120;
+  else minutes = 180;
+
+  if (behavior === "needs cleaning") minutes = 5;
+  else if (behavior === "heavy") minutes = Math.min(minutes, 25);
+  else if (behavior === "maint.") minutes = Math.min(minutes, 45);
+  else if (behavior === "quick") minutes = Math.max(20, minutes - 20);
+
+  if (stall.status === "Emergency") {
+    minutes = 5;
+  }
+
+  return clamp(Math.round(minutes), 5, 360);
+};
+
+const updatePrediction = (stall, behaviorOverride) => {
+  const minutes = calculatePredictionMinutes(stall, behaviorOverride);
+  stall.predictedCleanTime = new Date(Date.now() + minutes * 60 * 1000);
+};
 
 const resolveFacilityAndStall = async ({
   facilityId,
@@ -89,6 +150,10 @@ const resolveFacilityAndStall = async ({
   facilities.forEach((facility) => {
     facility.stalls.forEach((stall) => {
       const stallKeys = [stall.stallId, stall.sensorId].filter(Boolean);
+      const stallObjectId = stall._id ? String(stall._id) : null;
+      if (stallObjectId) {
+        stallKeys.push(stallObjectId);
+      }
       const normalizedStallKeys = stallKeys.map((value) =>
         normalizeIdentifier(value),
       );
@@ -109,6 +174,11 @@ const resolveFacilityAndStall = async ({
 
         if (String(stall.stallId) === String(identifier)) {
           scoredMatches.push({ facility, stall, score: 110, reason: "stallId-exact" });
+          return;
+        }
+
+        if (stallObjectId && String(stallObjectId) === String(identifier)) {
+          scoredMatches.push({ facility, stall, score: 105, reason: "stallObjectId-exact" });
           return;
         }
 
@@ -212,6 +282,7 @@ const applySensorPayloadToStall = (stall, payload) => {
     stall.lastDistanceCm = distanceValue;
   }
 
+  updatePrediction(stall, payload.behavior);
   stall.lastSensorUpdate = new Date();
 };
 
@@ -342,7 +413,7 @@ router.get("/facilities", async (req, res) => {
 // POST create facility (admin only)
 router.post("/facilities", adminAuth, async (req, res) => {
   try {
-    const { name, location, totalStalls, stalls } = req.body;
+    const { name, location, stalls } = req.body;
     if (
       !name ||
       !location ||
@@ -356,38 +427,47 @@ router.post("/facilities", adminAuth, async (req, res) => {
 
     let stallsArray = [];
     if (Array.isArray(stalls) && stalls.length > 0) {
-      stallsArray = stalls.map((s, idx) => ({
-        stallId: s.stallId || `Stall ${idx + 1}`,
-        sensorId: s.sensorId ? String(s.sensorId).trim() : null,
-        occupancy: !!s.occupancy,
-        hygiene: Math.max(
-          0,
-          Math.min(100, typeof s.hygiene === "number" ? s.hygiene : 100),
-        ),
-        lastCleaned: s.lastCleaned ? new Date(s.lastCleaned) : new Date(),
-        gender:
-          s.gender && ["male", "female", "disabled"].includes(s.gender)
-            ? s.gender
-            : "male",
-        status:
-          s.status && ["Vacant", "Occupied", "Emergency"].includes(s.status)
-            ? s.status
-            : s.occupancy
-              ? "Occupied"
-              : "Vacant",
-        lastBehavior:
-          typeof s.lastBehavior === "string" && s.lastBehavior.trim()
-            ? s.lastBehavior.trim()
-            : "None",
-      }));
+      for (let idx = 0; idx < stalls.length; idx++) {
+        const stall = stalls[idx];
+        const stallGender =
+          typeof stall.gender === "undefined"
+            ? "male"
+            : normalizeStallGender(stall.gender);
+
+        if (!stallGender) {
+          return res.status(400).json({
+            error: `Invalid stall gender for ${stall.stallId || `Stall ${idx + 1}`}`,
+          });
+        }
+
+        stallsArray.push({
+          stallId: stall.stallId || `Stall ${idx + 1}`,
+          sensorId: stall.sensorId ? String(stall.sensorId).trim() : null,
+          occupancy: !!stall.occupancy,
+          hygiene: Math.max(
+            0,
+            Math.min(100, typeof stall.hygiene === "number" ? stall.hygiene : 100),
+          ),
+          lastCleaned: stall.lastCleaned ? new Date(stall.lastCleaned) : new Date(),
+          gender: stallGender,
+          status:
+            stall.status && ["Vacant", "Occupied", "Emergency"].includes(stall.status)
+              ? stall.status
+              : stall.occupancy
+                ? "Occupied"
+                : "Vacant",
+          lastBehavior:
+            typeof stall.lastBehavior === "string" && stall.lastBehavior.trim()
+              ? stall.lastBehavior.trim()
+              : "None",
+        });
+      }
     } else if (
       typeof req.body.maleCount !== "undefined" ||
-      typeof req.body.femaleCount !== "undefined" ||
-      typeof req.body.disabledCount !== "undefined"
+      typeof req.body.femaleCount !== "undefined"
     ) {
       const maleN = parseInt(req.body.maleCount, 10) || 0;
       const femaleN = parseInt(req.body.femaleCount, 10) || 0;
-      const disabledN = parseInt(req.body.disabledCount, 10) || 0;
       let idx = 1;
       for (let i = 0; i < maleN; i++) {
         stallsArray.push({
@@ -413,51 +493,30 @@ router.post("/facilities", adminAuth, async (req, res) => {
           lastBehavior: "None",
         });
       }
-      for (let i = 0; i < disabledN; i++) {
-        stallsArray.push({
-          stallId: `Stall ${idx++}`,
-          sensorId: null,
-          occupancy: false,
-          hygiene: 100,
-          lastCleaned: new Date(),
-          gender: "disabled",
-          status: "Vacant",
-          lastBehavior: "None",
-        });
-      }
     } else {
       // No counts or stalls provided — require explicit per-gender counts or a stalls array
       return res
         .status(400)
         .json({
           error:
-            "You must provide a stalls array or at least one of maleCount/femaleCount/disabledCount",
+            "You must provide a stalls array or at least one of maleCount/femaleCount",
         });
     }
 
-    // Normalize incoming stall genders: convert legacy 'unisex' -> 'male'
-    stallsArray = stallsArray.map((s) => ({
-      ...s,
-      gender:
-        s.gender === "unisex"
-          ? "male"
-          : ["male", "female", "disabled"].includes(s.gender)
-            ? s.gender
-            : "male",
-    }));
-
-    // Compute signage automatically based on stalls present
-    const signageObj = {
-      male: stallsArray.some((s) => s.gender === "male"),
-      female: stallsArray.some((s) => s.gender === "female"),
-      disabledFriendly: stallsArray.some((s) => s.gender === "disabled"),
-    };
+    if (!stallsArray.length) {
+      return res
+        .status(400)
+        .json({ error: "Facility must include at least one male or female stall" });
+    }
 
     const facility = new Facility({
       name,
       location,
       stalls: stallsArray,
-      signage: signageObj,
+    });
+    facility.signage = buildFacilitySignage(facility, {
+      disabledFriendly: parseOptionalFlag(req.body.disabledFriendly),
+      femaleSanitation: parseOptionalFlag(req.body.femaleSanitation),
     });
     await facility.save();
     res.status(201).json(facility);
@@ -508,6 +567,11 @@ router.post("/mark-cleaned", adminAuth, async (req, res) => {
 
     stall.hygiene = 100;
     stall.lastCleaned = new Date();
+    stall.lastBehavior = "Cleaned";
+    if (stall.status === "Emergency") {
+      stall.status = stall.occupancy ? "Occupied" : "Vacant";
+    }
+    updatePrediction(stall, "cleaned");
 
     await facility.save();
     res.json({ facilityId, stallId, stall });
@@ -537,9 +601,11 @@ router.post("/facilities/:id/add-stalls", adminAuth, async (req, res) => {
     const facility = await Facility.findById(facilityId);
     if (!facility) return res.status(404).json({ error: "Facility not found" });
 
-    const validGender = ["male", "female", "disabled"].includes(gender)
-      ? gender
-      : "male";
+    if (!STALL_GENDERS.includes(gender)) {
+      return res.status(400).json({ error: "Invalid stall type" });
+    }
+
+    const validGender = gender;
     const startingIndex = facility.stalls.length + 1;
     for (let i = 0; i < n; i++) {
       facility.stalls.push({
@@ -556,6 +622,7 @@ router.post("/facilities/:id/add-stalls", adminAuth, async (req, res) => {
 
     // Ensure derived count is current
     facility.totalStalls = facility.stalls.length;
+    facility.signage = buildFacilitySignage(facility);
 
     await facility.save();
     res.json(facility);
@@ -573,61 +640,28 @@ router.post("/facilities/:id/add-stalls", adminAuth, async (req, res) => {
   }
 });
 
-// POST migrate legacy 'unisex' stall genders to a target (admin only)
-router.post("/facilities/migrate-genders", adminAuth, async (req, res) => {
-  try {
-    const { target } = req.body; // expected 'male'|'female'|'disabled'
-    if (!["male", "female", "disabled"].includes(target))
-      return res.status(400).json({ error: "Invalid target" });
-
-    const facilities = await Facility.find({});
-    let updated = 0;
-    for (const f of facilities) {
-      let changed = false;
-      f.stalls.forEach((s) => {
-        if (s.gender === "unisex") {
-          s.gender = target;
-          changed = true;
-          updated++;
-        }
-      });
-      if (changed) await f.save();
-    }
-
-    res.json({ message: "Migration complete", updated });
-  } catch (err) {
-    console.error(
-      "POST /facilities/migrate-genders error:",
-      err && err.stack ? err.stack : err,
-    );
-    res
-      .status(500)
-      .json({
-        error: err.message,
-        stack: process.env.NODE_ENV !== "production" ? err.stack : undefined,
-      });
-  }
-});
-
 // PUT update facility metadata and stall counts - admin only
 router.put("/facilities/:id", adminAuth, async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, maleCount, femaleCount, disabledCount } = req.body;
+    const { name, maleCount, femaleCount } = req.body;
     const facility = await Facility.findById(id);
     if (!facility) return res.status(404).json({ error: "Facility not found" });
 
     if (typeof name === "string") facility.name = name;
 
+    const disabledFriendlyOverride = parseOptionalFlag(req.body.disabledFriendly);
+    const femaleSanitationOverride = parseOptionalFlag(
+      req.body.femaleSanitation,
+    );
+
     // If counts provided, adjust stalls to match target counts
-    if (
-      typeof maleCount !== "undefined" ||
-      typeof femaleCount !== "undefined" ||
-      typeof disabledCount !== "undefined"
-    ) {
+    const shouldUpdateStallCounts =
+      typeof maleCount !== "undefined" || typeof femaleCount !== "undefined";
+
+    if (shouldUpdateStallCounts) {
       const targetMale = parseInt(maleCount, 10) || 0;
       const targetFemale = parseInt(femaleCount, 10) || 0;
-      const targetDisabled = parseInt(disabledCount, 10) || 0;
 
       // current counts
       const currentMale = facility.stalls.filter(
@@ -635,9 +669,6 @@ router.put("/facilities/:id", adminAuth, async (req, res) => {
       ).length;
       const currentFemale = facility.stalls.filter(
         (s) => s.gender === "female",
-      ).length;
-      const currentDisabled = facility.stalls.filter(
-        (s) => s.gender === "disabled",
       ).length;
 
       // helper to remove N stalls of a given gender (remove the last ones)
@@ -682,20 +713,18 @@ router.put("/facilities/:id", adminAuth, async (req, res) => {
       else if (targetFemale > currentFemale)
         addStalls("female", targetFemale - currentFemale);
 
-      // Disabled
-      if (targetDisabled < currentDisabled)
-        removeStalls("disabled", currentDisabled - targetDisabled);
-      else if (targetDisabled > currentDisabled)
-        addStalls("disabled", targetDisabled - currentDisabled);
-
-      // Recompute signage automatically
-      facility.signage = {
-        male: facility.stalls.some((s) => s.gender === "male"),
-        female: facility.stalls.some((s) => s.gender === "female"),
-        disabledFriendly: facility.stalls.some((s) => s.gender === "disabled"),
-      };
-
       facility.totalStalls = facility.stalls.length;
+    }
+
+    if (
+      shouldUpdateStallCounts ||
+      typeof disabledFriendlyOverride !== "undefined" ||
+      typeof femaleSanitationOverride !== "undefined"
+    ) {
+      facility.signage = buildFacilitySignage(facility, {
+        disabledFriendly: disabledFriendlyOverride,
+        femaleSanitation: femaleSanitationOverride,
+      });
     }
 
     await facility.save();
@@ -726,8 +755,13 @@ router.patch("/facilities/:id/stalls/:stallId", adminAuth, async (req, res) => {
     const stall = facility.stalls.find((s) => s.stallId === stallId);
     if (!stall) return res.status(404).json({ error: "Stall not found" });
 
-    if (gender && ["male", "female", "disabled"].includes(gender))
-      stall.gender = gender;
+    if (typeof gender !== "undefined") {
+      const normalizedGender = normalizeStallGender(gender);
+      if (!normalizedGender) {
+        return res.status(400).json({ error: "Invalid stall gender" });
+      }
+      stall.gender = normalizedGender;
+    }
     if (typeof hygiene === "number")
       stall.hygiene = Math.max(0, Math.min(100, hygiene));
     if (typeof occupancy === "boolean") {
@@ -743,6 +777,17 @@ router.patch("/facilities/:id/stalls/:stallId", adminAuth, async (req, res) => {
     if (typeof lastBehavior === "string" && lastBehavior.trim()) {
       stall.lastBehavior = lastBehavior.trim();
     }
+
+    if (
+      typeof hygiene === "number" ||
+      typeof occupancy === "boolean" ||
+      (typeof lastBehavior === "string" && lastBehavior.trim()) ||
+      (status && ["Vacant", "Occupied", "Emergency"].includes(status))
+    ) {
+      updatePrediction(stall, lastBehavior);
+    }
+
+    facility.signage = buildFacilitySignage(facility);
 
     await facility.save();
     res.json({

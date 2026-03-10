@@ -19,6 +19,12 @@ const userSchema = new mongoose.Schema({
       "Please provide a valid email",
     ],
   },
+  gender: {
+    type: String,
+    enum: ["male", "female"],
+    lowercase: true,
+    default: "male",
+  },
   password: {
     type: String,
     required: [true, "Please provide a password"],

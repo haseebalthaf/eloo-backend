@@ -7,6 +7,8 @@
     "dev": "nodemon server.js",
     "migrate:staff-role": "node seeds/migrateStaffRole.js",
     "migrate:job-status": "node seeds/migrateJobStatuses.js",
+    "migrate:user-gender": "node seeds/migrateUserGender.js",
+    "migrate:facility-stall-genders": "node seeds/migrateFacilityStallGenders.js",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],

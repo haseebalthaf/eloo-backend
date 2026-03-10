@@ -2,7 +2,6 @@ const User = require("../models/User");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
-const { removeListener } = require("process");
 
 // Generate JWT Token
 const generateToken = (id) => {
@@ -13,13 +12,19 @@ const generateToken = (id) => {
 
 exports.register = async (req, res, next) => {
   try {
-    const { username, email, password } = req.body;
+    const { username, email, password, gender } = req.body;
 
     // Validate email & password
-    if (!email || !password || !username) {
+    if (!email || !password || !username || !gender) {
       return res
         .status(400)
-        .json({ message: "Please provide an email, username and password" });
+        .json({
+          message: "Please provide an email, username, gender and password",
+        });
+    }
+
+    if (!["male", "female"].includes(String(gender).toLowerCase())) {
+      return res.status(400).json({ message: "Please provide a valid gender" });
     }
 
     // Check for existing user
@@ -32,6 +37,7 @@ exports.register = async (req, res, next) => {
     user = await User.create({
       username,
       email,
+      gender: String(gender).toLowerCase(),
       password,
     });
 
@@ -44,6 +50,7 @@ exports.register = async (req, res, next) => {
         id: user._id,
         username: user.username,
         email: user.email,
+        gender: user.gender || "male",
         role: user.role,
       },
     });
@@ -86,6 +93,7 @@ exports.login = async (req, res, next) => {
         id: user._id,
         username: user.username,
         email: user.email,
+        gender: user.gender || "male",
         role: user.role,
       },
     });
@@ -96,11 +104,16 @@ exports.login = async (req, res, next) => {
 
 exports.getMe = async (req, res, next) => {
   try {
-    const user = await User.findById(req.user.id);
+    const user = await User.findById(req.user.id).lean();
 
     res.status(200).json({
       success: true,
-      data: user,
+      data: user
+        ? {
+            ...user,
+            gender: user.gender || "male",
+          }
+        : null,
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -228,6 +241,7 @@ exports.resetPassword = async (req, res, next) => {
         id: user._id,
         username: user.username,
         email: user.email,
+        gender: user.gender || "male",
         role: user.role,
       },
     });

@@ -64,15 +64,13 @@ const migrateFacilityStallGenders = async () => {
         male: facility.stalls.some((stall) => stall.gender === "male"),
         female: facility.stalls.some((stall) => stall.gender === "female"),
         disabledFriendly,
-        femaleSanitation: Boolean(facility.signage?.femaleSanitation),
       };
 
       if (
         !facility.signage ||
         facility.signage.male !== nextSignage.male ||
         facility.signage.female !== nextSignage.female ||
-        facility.signage.disabledFriendly !== nextSignage.disabledFriendly ||
-        facility.signage.femaleSanitation !== nextSignage.femaleSanitation
+        facility.signage.disabledFriendly !== nextSignage.disabledFriendly
       ) {
         facility.signage = nextSignage;
         changed = true;

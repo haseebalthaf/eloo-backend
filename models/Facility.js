@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const StallSchema = new mongoose.Schema({
   stallId: { type: String, required: true },
   sensorId: { type: String, default: null, trim: true },
+  price: { type: Number, min: 0, default: 0 },
   occupancy: { type: Boolean, default: false },
   hygiene: { type: Number, min: 0, max: 100, default: 100 },
   lastCleaned: { type: Date, default: Date.now },
@@ -17,6 +18,9 @@ const StallSchema = new mongoose.Schema({
   lastSensorUpdate: { type: Date, default: null },
   lastAirValue: { type: Number, default: null },
   lastDistanceCm: { type: Number, default: null },
+  cleanedAckPending: { type: Boolean, default: false },
+  cleanedAckRequestedAt: { type: Date, default: null },
+  cleanedAckDeliveredAt: { type: Date, default: null },
 });
 
 const FacilitySchema = new mongoose.Schema(
@@ -32,7 +36,6 @@ const FacilitySchema = new mongoose.Schema(
       male: { type: Boolean, default: false },
       female: { type: Boolean, default: false },
       disabledFriendly: { type: Boolean, default: false },
-      femaleSanitation: { type: Boolean, default: false },
     },
   },
   { timestamps: true },

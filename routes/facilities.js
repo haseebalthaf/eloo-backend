@@ -2,6 +2,10 @@ const express = require("express");
 const router = express.Router();
 const Facility = require("../models/Facility");
 const adminAuth = require("../middleware/adminAuth");
+const {
+  broadcastFacilityUpdate,
+  subscribeToFacilityEvents,
+} = require("../liveUpdates");
 
 const normalizeIdentifier = (value) =>
   String(value || "")
@@ -33,6 +37,19 @@ const parseOptionalNumber = (value) => {
   return Number.isFinite(number) ? number : null;
 };
 
+const parseStallPrice = (value) => {
+  if (typeof value === "undefined" || value === null || value === "") {
+    return undefined;
+  }
+
+  const number = parseOptionalNumber(value);
+  if (number === null || number < 0) {
+    return null;
+  }
+
+  return number;
+};
+
 const STALL_GENDERS = ["male", "female"];
 
 const parseOptionalFlag = (value) => {
@@ -54,9 +71,6 @@ const buildFacilitySignage = (facility, overrides = {}) => {
     disabledFriendly: Boolean(
       overrides.disabledFriendly ?? facility.signage?.disabledFriendly ?? false,
     ),
-    femaleSanitation: Boolean(
-      overrides.femaleSanitation ?? facility.signage?.femaleSanitation ?? false,
-    ),
   };
 };
 
@@ -70,6 +84,7 @@ const buildStallResponse = (stall) => ({
   stallObjectId: stall._id,
   stallNumber: getResolvedStallNumber(stall.stallId),
   sensorId: stall.sensorId || null,
+  price: Number.isFinite(stall.price) ? stall.price : 0,
   gender: stall.gender,
   occupancy: stall.occupancy,
   status: stall.status,
@@ -112,6 +127,13 @@ const calculatePredictionMinutes = (stall, behaviorOverride) => {
 const updatePrediction = (stall, behaviorOverride) => {
   const minutes = calculatePredictionMinutes(stall, behaviorOverride);
   stall.predictedCleanTime = new Date(Date.now() + minutes * 60 * 1000);
+};
+
+const consumeCleanedAckFlag = (stall) => {
+  if (!stall.cleanedAckPending) return false;
+  stall.cleanedAckPending = false;
+  stall.cleanedAckDeliveredAt = new Date();
+  return true;
 };
 
 const resolveFacilityAndStall = async ({
@@ -313,11 +335,22 @@ const handleSensorUpdate = async (req, res) => {
     const { facility, stall, matchedBy } = resolution;
 
     applySensorPayloadToStall(stall, req.body || {});
+    const isCleaned = consumeCleanedAckFlag(stall);
     await facility.save();
+
+    broadcastFacilityUpdate({
+      type: "stall-sensor-update",
+      facilityId: String(facility._id),
+      stallId: stall.stallId,
+      status: stall.status,
+      occupancy: stall.occupancy,
+      lastSensorUpdate: stall.lastSensorUpdate,
+    });
 
     return res.json({
       success: true,
       message: "Sensor update applied",
+      isCleaned,
       matchedBy,
       facility: {
         id: facility._id,
@@ -368,10 +401,15 @@ const handleSensorConfig = async (req, res) => {
     }
 
     const { facility, stall, matchedBy } = resolution;
+    const isCleaned = consumeCleanedAckFlag(stall);
+    if (isCleaned) {
+      await facility.save();
+    }
 
     return res.json({
       success: true,
       message: "Sensor config resolved",
+      isCleaned,
       matchedBy,
       facility: {
         id: facility._id,
@@ -394,9 +432,14 @@ const handleSensorConfig = async (req, res) => {
   }
 };
 
+router.get("/facilities/stream", subscribeToFacilityEvents);
+
 // GET all facilities
 router.get("/facilities", async (req, res) => {
   try {
+    res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+    res.set("Pragma", "no-cache");
+    res.set("Expires", "0");
     const facilities = await Facility.find({});
     res.json(facilities);
   } catch (err) {
@@ -414,6 +457,15 @@ router.get("/facilities", async (req, res) => {
 router.post("/facilities", adminAuth, async (req, res) => {
   try {
     const { name, location, stalls } = req.body;
+    const malePrice = parseStallPrice(req.body.malePrice);
+    const femalePrice = parseStallPrice(req.body.femalePrice);
+
+    if (malePrice === null || femalePrice === null) {
+      return res.status(400).json({
+        error: "Stall prices must be valid numbers greater than or equal to 0",
+      });
+    }
+
     if (
       !name ||
       !location ||
@@ -433,6 +485,7 @@ router.post("/facilities", adminAuth, async (req, res) => {
           typeof stall.gender === "undefined"
             ? "male"
             : normalizeStallGender(stall.gender);
+        const stallPrice = parseStallPrice(stall.price);
 
         if (!stallGender) {
           return res.status(400).json({
@@ -440,9 +493,16 @@ router.post("/facilities", adminAuth, async (req, res) => {
           });
         }
 
+        if (stallPrice === null) {
+          return res.status(400).json({
+            error: `Invalid stall price for ${stall.stallId || `Stall ${idx + 1}`}`,
+          });
+        }
+
         stallsArray.push({
           stallId: stall.stallId || `Stall ${idx + 1}`,
           sensorId: stall.sensorId ? String(stall.sensorId).trim() : null,
+          price: stallPrice ?? 0,
           occupancy: !!stall.occupancy,
           hygiene: Math.max(
             0,
@@ -473,6 +533,7 @@ router.post("/facilities", adminAuth, async (req, res) => {
         stallsArray.push({
           stallId: `Stall ${idx++}`,
           sensorId: null,
+          price: malePrice ?? 0,
           occupancy: false,
           hygiene: 100,
           lastCleaned: new Date(),
@@ -485,6 +546,7 @@ router.post("/facilities", adminAuth, async (req, res) => {
         stallsArray.push({
           stallId: `Stall ${idx++}`,
           sensorId: null,
+          price: femalePrice ?? 0,
           occupancy: false,
           hygiene: 100,
           lastCleaned: new Date(),
@@ -516,9 +578,12 @@ router.post("/facilities", adminAuth, async (req, res) => {
     });
     facility.signage = buildFacilitySignage(facility, {
       disabledFriendly: parseOptionalFlag(req.body.disabledFriendly),
-      femaleSanitation: parseOptionalFlag(req.body.femaleSanitation),
     });
     await facility.save();
+    broadcastFacilityUpdate({
+      type: "facility-created",
+      facilityId: String(facility._id),
+    });
     res.status(201).json(facility);
   } catch (err) {
     console.error(
@@ -568,12 +633,21 @@ router.post("/mark-cleaned", adminAuth, async (req, res) => {
     stall.hygiene = 100;
     stall.lastCleaned = new Date();
     stall.lastBehavior = "Cleaned";
+    stall.cleanedAckPending = true;
+    stall.cleanedAckRequestedAt = new Date();
     if (stall.status === "Emergency") {
       stall.status = stall.occupancy ? "Occupied" : "Vacant";
     }
     updatePrediction(stall, "cleaned");
 
     await facility.save();
+    broadcastFacilityUpdate({
+      type: "stall-cleaned",
+      facilityId: String(facility._id),
+      stallId: stall.stallId,
+      status: stall.status,
+      occupancy: stall.occupancy,
+    });
     res.json({ facilityId, stallId, stall });
   } catch (err) {
     console.error(
@@ -594,9 +668,16 @@ router.post("/facilities/:id/add-stalls", adminAuth, async (req, res) => {
   try {
     const facilityId = req.params.id;
     const { num, gender } = req.body;
+    const stallPrice = parseStallPrice(req.body.price);
     const n = parseInt(num, 10) || 0;
     if (n <= 0)
       return res.status(400).json({ error: "Invalid number of stalls" });
+
+    if (stallPrice === null) {
+      return res.status(400).json({
+        error: "Stall price must be a valid number greater than or equal to 0",
+      });
+    }
 
     const facility = await Facility.findById(facilityId);
     if (!facility) return res.status(404).json({ error: "Facility not found" });
@@ -611,6 +692,7 @@ router.post("/facilities/:id/add-stalls", adminAuth, async (req, res) => {
       facility.stalls.push({
         stallId: `Stall ${startingIndex + i}`,
         sensorId: null,
+        price: stallPrice ?? 0,
         occupancy: false,
         hygiene: 100,
         lastCleaned: new Date(),
@@ -625,6 +707,10 @@ router.post("/facilities/:id/add-stalls", adminAuth, async (req, res) => {
     facility.signage = buildFacilitySignage(facility);
 
     await facility.save();
+    broadcastFacilityUpdate({
+      type: "stalls-added",
+      facilityId: String(facility._id),
+    });
     res.json(facility);
   } catch (err) {
     console.error(
@@ -645,15 +731,20 @@ router.put("/facilities/:id", adminAuth, async (req, res) => {
   try {
     const { id } = req.params;
     const { name, maleCount, femaleCount } = req.body;
+    const malePrice = parseStallPrice(req.body.malePrice);
+    const femalePrice = parseStallPrice(req.body.femalePrice);
     const facility = await Facility.findById(id);
     if (!facility) return res.status(404).json({ error: "Facility not found" });
+
+    if (malePrice === null || femalePrice === null) {
+      return res.status(400).json({
+        error: "Stall prices must be valid numbers greater than or equal to 0",
+      });
+    }
 
     if (typeof name === "string") facility.name = name;
 
     const disabledFriendlyOverride = parseOptionalFlag(req.body.disabledFriendly);
-    const femaleSanitationOverride = parseOptionalFlag(
-      req.body.femaleSanitation,
-    );
 
     // If counts provided, adjust stalls to match target counts
     const shouldUpdateStallCounts =
@@ -684,13 +775,14 @@ router.put("/facilities/:id", adminAuth, async (req, res) => {
       };
 
       // helper to add N stalls of a given gender
-      const addStalls = (gender, n) => {
+      const addStalls = (gender, n, price) => {
         if (n <= 0) return;
         let idx = facility.stalls.length + 1;
         for (let i = 0; i < n; i++) {
           facility.stalls.push({
             stallId: `Stall ${idx++}`,
             sensorId: null,
+            price: price ?? 0,
             occupancy: false,
             hygiene: 100,
             lastCleaned: new Date(),
@@ -705,29 +797,47 @@ router.put("/facilities/:id", adminAuth, async (req, res) => {
       if (targetMale < currentMale)
         removeStalls("male", currentMale - targetMale);
       else if (targetMale > currentMale)
-        addStalls("male", targetMale - currentMale);
+        addStalls("male", targetMale - currentMale, malePrice);
 
       // Females
       if (targetFemale < currentFemale)
         removeStalls("female", currentFemale - targetFemale);
       else if (targetFemale > currentFemale)
-        addStalls("female", targetFemale - currentFemale);
+        addStalls("female", targetFemale - currentFemale, femalePrice);
 
       facility.totalStalls = facility.stalls.length;
     }
 
+    if (typeof malePrice !== "undefined") {
+      facility.stalls.forEach((stall) => {
+        if (stall.gender === "male") {
+          stall.price = malePrice;
+        }
+      });
+    }
+
+    if (typeof femalePrice !== "undefined") {
+      facility.stalls.forEach((stall) => {
+        if (stall.gender === "female") {
+          stall.price = femalePrice;
+        }
+      });
+    }
+
     if (
       shouldUpdateStallCounts ||
-      typeof disabledFriendlyOverride !== "undefined" ||
-      typeof femaleSanitationOverride !== "undefined"
+      typeof disabledFriendlyOverride !== "undefined"
     ) {
       facility.signage = buildFacilitySignage(facility, {
         disabledFriendly: disabledFriendlyOverride,
-        femaleSanitation: femaleSanitationOverride,
       });
     }
 
     await facility.save();
+    broadcastFacilityUpdate({
+      type: "facility-updated",
+      facilityId: String(facility._id),
+    });
     res.json(facility);
   } catch (err) {
     console.error(
@@ -747,10 +857,17 @@ router.put("/facilities/:id", adminAuth, async (req, res) => {
 router.patch("/facilities/:id/stalls/:stallId", adminAuth, async (req, res) => {
   try {
     const { id, stallId } = req.params;
-    const { gender, hygiene, occupancy, sensorId, status, lastBehavior } =
+    const { gender, hygiene, occupancy, sensorId, status, lastBehavior, price } =
       req.body;
+    const parsedPrice = parseStallPrice(price);
     const facility = await Facility.findById(id);
     if (!facility) return res.status(404).json({ error: "Facility not found" });
+
+    if (parsedPrice === null) {
+      return res.status(400).json({
+        error: "Stall price must be a valid number greater than or equal to 0",
+      });
+    }
 
     const stall = facility.stalls.find((s) => s.stallId === stallId);
     if (!stall) return res.status(404).json({ error: "Stall not found" });
@@ -771,6 +888,9 @@ router.patch("/facilities/:id/stalls/:stallId", adminAuth, async (req, res) => {
     const sensorIdWasProvided = typeof sensorId === "string";
     const normalizedSensorId = sensorIdWasProvided ? sensorId.trim() : null;
     if (sensorIdWasProvided) stall.sensorId = normalizedSensorId || null;
+    if (typeof parsedPrice !== "undefined") {
+      stall.price = parsedPrice;
+    }
     if (status && ["Vacant", "Occupied", "Emergency"].includes(status)) {
       stall.status = status;
     }
@@ -790,6 +910,13 @@ router.patch("/facilities/:id/stalls/:stallId", adminAuth, async (req, res) => {
     facility.signage = buildFacilitySignage(facility);
 
     await facility.save();
+    broadcastFacilityUpdate({
+      type: "stall-updated",
+      facilityId: String(facility._id),
+      stallId: stall.stallId,
+      status: stall.status,
+      occupancy: stall.occupancy,
+    });
     res.json({
       facilityId: id,
       facilityName: facility.name,

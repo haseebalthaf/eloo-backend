@@ -6,6 +6,7 @@ const authRoutes = require("./routes/auth");
 const facilityRoutes = require("./routes/facilities");
 const roleRoutes = require("./routes/roles");
 const jobRoutes = require("./routes/job");
+const reportRoutes = require("./routes/reports");
 
 const app = express();
 const PORT = process.env.PORT || 5000; // Moved to top
@@ -25,6 +26,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api", facilityRoutes);
 app.use("/api/roles", roleRoutes);
 app.use("/api/jobs", jobRoutes);
+app.use("/api/reports", reportRoutes);
 
 mongoose
   .connect(

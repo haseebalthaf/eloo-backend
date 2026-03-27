@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const Facility = require("../models/Facility");
 const adminAuth = require("../middleware/adminAuth");
+const sensorHandshake = require("../middleware/sensorHandshake");
 const {
   broadcastFacilityUpdate,
   subscribeToFacilityEvents,
@@ -613,9 +614,9 @@ router.post("/facilities", adminAuth, async (req, res) => {
 });
 
 // POST update sensor (ESP32)
-router.get("/sensor-config", handleSensorConfig);
-router.post("/update-sensor", handleSensorUpdate);
-router.post("/update-status", handleSensorUpdate);
+router.get("/sensor-config", sensorHandshake, handleSensorConfig);
+router.post("/update-sensor", sensorHandshake, handleSensorUpdate);
+router.post("/update-status", sensorHandshake, handleSensorUpdate);
 
 // POST mark cleaned (admin)
 router.post("/mark-cleaned", adminAuth, async (req, res) => {

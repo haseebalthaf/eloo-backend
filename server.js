@@ -1,4 +1,6 @@
 require("dotenv").config();
+const fs = require("fs");
+const https = require("https");
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
@@ -10,6 +12,25 @@ const reportRoutes = require("./routes/reports");
 
 const app = express();
 const PORT = process.env.PORT || 5000; // Moved to top
+
+const toBool = (value, fallback = false) => {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (["1", "true", "yes", "on"].includes(normalized)) return true;
+    if (["0", "false", "no", "off"].includes(normalized)) return false;
+  }
+  return fallback;
+};
+
+const sensorHandshakeMode = String(process.env.SENSOR_HANDSHAKE_MODE || "off")
+  .trim()
+  .toLowerCase();
+const tlsEnabled = toBool(process.env.TLS_ENABLED, false);
+
+if (toBool(process.env.TRUST_PROXY, false) || toBool(process.env.SENSOR_MTLS_TRUST_PROXY, false)) {
+  app.set("trust proxy", true);
+}
 
 // Middleware
 app.use(
@@ -40,8 +61,38 @@ mongoose
   .then(() => {
     console.log("✅ MongoDB connected successfully");
 
+    if (tlsEnabled) {
+      const keyPath = process.env.TLS_KEY_PATH;
+      const certPath = process.env.TLS_CERT_PATH;
+      const caPath = process.env.TLS_CA_PATH;
+
+      if (!keyPath || !certPath) {
+        throw new Error(
+          "TLS is enabled but TLS_KEY_PATH or TLS_CERT_PATH is missing.",
+        );
+      }
+
+      const tlsOptions = {
+        key: fs.readFileSync(keyPath),
+        cert: fs.readFileSync(certPath),
+        requestCert:
+          toBool(process.env.TLS_REQUEST_CLIENT_CERT, false) ||
+          sensorHandshakeMode !== "off",
+        rejectUnauthorized: false,
+      };
+
+      if (caPath) {
+        tlsOptions.ca = fs.readFileSync(caPath);
+      }
+
+      https.createServer(tlsOptions, app).listen(PORT, () => {
+        console.log(`🔒 HTTPS server running on port ${PORT}`);
+      });
+      return;
+    }
+
     app.listen(PORT, () => {
-      console.log(`🚀 Server running on port ${PORT}`);
+      console.log(`🚀 HTTP server running on port ${PORT}`);
     });
   })
   .catch((err) => {
